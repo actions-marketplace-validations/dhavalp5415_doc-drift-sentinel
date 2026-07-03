@@ -55,6 +55,55 @@ class TestGatherContext:
         assert "no matches" in ctx
 
 
+class TestEvidenceQuality:
+    """Regression tests for the python-dotenv false positive: a noisy generic
+    term ('-v') filled the snippet budget with config-file junk before the
+    real source definition was ever reached."""
+
+    def test_source_files_ranked_before_configs(self, tmp_path):
+        (tmp_path / "Makefile").write_text("test:\n\tpytest -v\n")
+        (tmp_path / "tox.ini").write_text("commands = pytest -v\n")
+        (tmp_path / "app.py").write_text("parser.add_argument('-v')\n")
+        files = context.collect_code_files([str(tmp_path)])
+        assert files[0].name == "app.py"
+
+    def test_flag_term_needs_token_boundary(self, tmp_path):
+        junk = tmp_path / "notes.md"
+        junk.write_text("see python-dotenv and setup-v2 for details\n")
+        real = tmp_path / "cli.py"
+        real.write_text('parser.add_argument("-v", "--verbose")\n')
+        claim = make_claim(category="cli_flag", search_terms=["-v"])
+        ctx = context.gather_context(claim, [junk, real])
+        assert "cli.py" in ctx
+        assert "notes.md" not in ctx  # substring hits must not count
+
+    def test_noisy_term_cannot_crowd_out_others(self, tmp_path):
+        # 6+ junk files all match the generic first term...
+        for i in range(8):
+            (tmp_path / f"junk{i}.txt").write_text("common noise here\n")
+        # ...but only one file defines the specific second term
+        real = tmp_path / "ipython.py"
+        real.write_text('@argument("--verbose", action="store_true")\n')
+        claim = make_claim(search_terms=["common", "--verbose"])
+        files = sorted(tmp_path.iterdir())  # worst case: junk first
+        ctx = context.gather_context(claim, list(files))
+        assert "ipython.py" in ctx  # fair-share budget guarantees its slot
+
+    def test_verbose_flag_regression(self, tmp_path):
+        """The exact python-dotenv shape: -v defined in src/, noise elsewhere."""
+        (tmp_path / "Makefile").write_text("lint:\n\truff check -v .\n")
+        (tmp_path / ".editorconfig").write_text("# -v is not here as a token-v\n")
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "ipython.py").write_text(
+            '@argument(\n    "-v",\n    "--verbose",\n    action="store_true",\n)\n'
+        )
+        claim = make_claim(category="cli_flag", search_terms=["-v", "--verbose"])
+        files = context.collect_code_files([str(tmp_path)])
+        ctx = context.gather_context(claim, files)
+        assert "ipython.py" in ctx
+
+
 class TestPathPrecheck:
     def test_existing_path(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

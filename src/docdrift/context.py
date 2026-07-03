@@ -27,7 +27,16 @@ BINARY_EXTS = {
 MAX_FILE_BYTES = 512_000
 SNIPPET_CONTEXT_LINES = 3
 MAX_SNIPPETS_PER_CLAIM = 6
+PER_TERM_SNIPPETS = 2
 MAX_TREE_ENTRIES = 400
+
+# Source files are searched before configs/scripts so that generic terms
+# (e.g. the flag "-v") surface real definitions instead of build-file noise.
+CODE_EXTS = {
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".go", ".rb", ".java", ".rs",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".swift", ".kt", ".scala",
+    ".sh", ".ps1", ".pl", ".lua", ".ex", ".exs",
+}
 
 
 def collect_code_files(roots: list[str], exclude: set[str] | None = None) -> list[Path]:
@@ -62,6 +71,8 @@ def collect_code_files(roots: list[str], exclude: set[str] | None = None) -> lis
                 except OSError:
                     continue
                 files.append(p)
+    # Stable sort: real source files first, everything else after
+    files.sort(key=lambda p: 0 if p.suffix.lower() in CODE_EXTS else 1)
     return files
 
 
@@ -73,15 +84,24 @@ def file_tree_summary(files: list[Path]) -> str:
     return "\n".join(rels)
 
 
-def _search_term(term: str, files: list[Path]) -> list[str]:
-    """Find lines containing the term; return formatted snippets."""
+def _term_pattern(needle: str) -> re.Pattern:
+    """Flag-like terms (-v, --debug) must match as whole tokens, not substrings,
+    so that '-v' does not match inside 'python-dotenv' or 'setup-v2'."""
+    escaped = re.escape(needle)
+    if needle.startswith("-"):
+        return re.compile(r"(?<![\w-])" + escaped + r"(?![\w-])", re.IGNORECASE)
+    return re.compile(escaped, re.IGNORECASE)
+
+
+def _search_term(term: str, files: list[Path], limit: int) -> list[str]:
+    """Find lines containing the term; return up to `limit` formatted snippets."""
     snippets: list[str] = []
     needle = term.strip()
     if len(needle) < 2:
         return snippets
-    pattern = re.compile(re.escape(needle), re.IGNORECASE)
+    pattern = _term_pattern(needle)
     for f in files:
-        if len(snippets) >= MAX_SNIPPETS_PER_CLAIM:
+        if len(snippets) >= limit:
             break
         try:
             lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -95,19 +115,33 @@ def _search_term(term: str, files: list[Path]) -> list[str]:
                 rel = str(f).replace("\\", "/").lstrip("./")
                 snippets.append(f"--- {rel} (match: {needle}) ---\n{block}")
                 break  # one snippet per file per term
-        if len(snippets) >= MAX_SNIPPETS_PER_CLAIM:
-            break
     return snippets
 
 
 def gather_context(claim: Claim, files: list[Path]) -> str:
-    """Collect code snippets relevant to one claim."""
+    """Collect code snippets relevant to one claim.
+
+    Every term gets a fair share of the snippet budget (a single noisy term
+    like '-v' must not crowd out the others); leftover budget is then filled
+    with the remaining matches.
+    """
+    terms = [t for t in claim.search_terms[:5] if len(t.strip()) >= 2]
+    found = {t: _search_term(t, files, MAX_SNIPPETS_PER_CLAIM) for t in terms}
+
     snippets: list[str] = []
-    for term in claim.search_terms[:5]:
-        remaining = MAX_SNIPPETS_PER_CLAIM - len(snippets)
-        if remaining <= 0:
-            break
-        snippets.extend(_search_term(term, files)[:remaining])
+    seen: set[str] = set()
+
+    def take(candidates: list[str]) -> None:
+        for s in candidates:
+            if s not in seen and len(snippets) < MAX_SNIPPETS_PER_CLAIM:
+                seen.add(s)
+                snippets.append(s)
+
+    for t in terms:  # pass 1: fair share
+        take(found[t][:PER_TERM_SNIPPETS])
+    for t in terms:  # pass 2: fill the rest
+        take(found[t][PER_TERM_SNIPPETS:])
+
     if not snippets:
         return "(no matches found in the codebase for any search term)"
     return "\n\n".join(snippets)
