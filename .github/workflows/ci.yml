@@ -1,0 +1,19 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install "anthropic>=0.92.0" "pydantic>=2.0"
+      - name: Syntax check
+        run: python -m compileall src
+      - name: Import check
+        run: PYTHONPATH=src python -c "import docdrift, docdrift.__main__, docdrift.extractor, docdrift.verifier, docdrift.context, docdrift.report, docdrift.github_io"

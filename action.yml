@@ -1,0 +1,77 @@
+name: "Doc-Drift Sentinel"
+description: >-
+  AI agent that verifies your documentation against your actual code.
+  Extracts testable claims from README/docs (CLI flags, env vars, file paths,
+  API signatures, install commands) and cross-checks each one against the
+  codebase, then posts a drift report.
+author: "Dhaval"
+branding:
+  icon: "book-open"
+  color: "orange"
+
+inputs:
+  anthropic_api_key:
+    description: "Anthropic API key (store as a repo secret)"
+    required: true
+  model:
+    description: "Claude model ID to use"
+    required: false
+    default: "claude-opus-4-8"
+  docs:
+    description: "Comma-separated globs of documentation files to audit"
+    required: false
+    default: "README.md,docs/**/*.md"
+  code_paths:
+    description: "Comma-separated paths that contain the source code"
+    required: false
+    default: "."
+  max_claims:
+    description: "Maximum number of claims to verify per run (cost control)"
+    required: false
+    default: "60"
+  fail_on_drift:
+    description: "Fail the workflow if drifted claims are found"
+    required: false
+    default: "false"
+  comment_on_pr:
+    description: "Post the drift report as a PR comment when run on pull_request events"
+    required: false
+    default: "true"
+  github_token:
+    description: "Token used to post PR comments"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  drift_count:
+    description: "Number of drifted claims found"
+    value: ${{ steps.run.outputs.drift_count }}
+  report_path:
+    description: "Path to the generated markdown report"
+    value: ${{ steps.run.outputs.report_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      shell: bash
+      run: pip install --quiet "anthropic>=0.92.0" "pydantic>=2.0"
+
+    - name: Run Doc-Drift Sentinel
+      id: run
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        DOCDRIFT_MODEL: ${{ inputs.model }}
+        DOCDRIFT_DOCS: ${{ inputs.docs }}
+        DOCDRIFT_CODE_PATHS: ${{ inputs.code_paths }}
+        DOCDRIFT_MAX_CLAIMS: ${{ inputs.max_claims }}
+        DOCDRIFT_FAIL_ON_DRIFT: ${{ inputs.fail_on_drift }}
+        DOCDRIFT_COMMENT_ON_PR: ${{ inputs.comment_on_pr }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        PYTHONPATH: ${{ github.action_path }}/src
+      run: python -m docdrift
