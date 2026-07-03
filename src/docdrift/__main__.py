@@ -27,6 +27,11 @@ from .models import Claim, Verdict
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("docdrift")
 
+# Windows consoles often default to a legacy codepage (cp1252) that cannot
+# print the emoji in the report; never let console encoding crash the run.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 REPORT_PATH = "docdrift-report.md"
 PATCH_PATH = "docdrift-fixes.patch"
 

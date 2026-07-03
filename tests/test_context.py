@@ -32,6 +32,13 @@ class TestCollectCodeFiles:
     def test_missing_root_ok(self):
         assert context.collect_code_files(["definitely/not/here"]) == []
 
+    def test_skips_own_artifacts(self, tmp_path):
+        (tmp_path / "docdrift-report.md").write_text("old report")
+        (tmp_path / "docdrift-fixes.patch").write_text("old patch")
+        (tmp_path / "app.py").write_text("import os")
+        names = {f.name for f in context.collect_code_files([str(tmp_path)])}
+        assert names == {"app.py"}
+
 
 class TestGatherContext:
     def test_finds_snippet(self, tmp_path):

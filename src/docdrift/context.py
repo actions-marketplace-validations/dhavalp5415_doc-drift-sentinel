@@ -17,6 +17,8 @@ SKIP_DIRS = {
     "dist", "build", ".next", ".nuxt", "target", "vendor", ".tox", ".mypy_cache",
     ".pytest_cache", "coverage", ".idea", ".vscode",
 }
+# The agent's own artifacts must never count as code evidence
+SKIP_FILES = {"docdrift-report.md", "docdrift-fixes.patch"}
 BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz",
     ".tar", ".whl", ".exe", ".dll", ".so", ".dylib", ".woff", ".woff2", ".ttf",
@@ -43,6 +45,8 @@ def collect_code_files(roots: list[str], exclude: set[str] | None = None) -> lis
         for dirpath, dirnames, filenames in os.walk(root_path):
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
             for name in filenames:
+                if name in SKIP_FILES:
+                    continue
                 p = Path(dirpath) / name
                 rp = p.resolve()
                 if rp in seen:
