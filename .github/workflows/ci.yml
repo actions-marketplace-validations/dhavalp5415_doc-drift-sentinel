@@ -12,8 +12,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install "anthropic>=0.92.0" "pydantic>=2.0"
+        run: pip install "anthropic>=0.92.0" "pydantic>=2.0" pytest
       - name: Syntax check
-        run: python -m compileall src
+        run: python -m compileall src tests
       - name: Import check
-        run: PYTHONPATH=src python -c "import docdrift, docdrift.__main__, docdrift.extractor, docdrift.verifier, docdrift.context, docdrift.report, docdrift.github_io"
+        run: PYTHONPATH=src python -c "import docdrift, docdrift.__main__, docdrift.extractor, docdrift.verifier, docdrift.context, docdrift.report, docdrift.github_io, docdrift.fixer, docdrift.patcher, docdrift.git_pr"
+      - name: Unit tests
+        run: python -m pytest tests -q

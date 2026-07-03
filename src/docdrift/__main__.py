@@ -8,6 +8,9 @@ Environment variables (set by action.yml, overridable locally):
   DOCDRIFT_MAX_CLAIMS      default 60
   DOCDRIFT_FAIL_ON_DRIFT   "true"/"false", default false
   DOCDRIFT_COMMENT_ON_PR   "true"/"false", default true
+  DOCDRIFT_FIX_MODE        "off" | "dry_run" | "pr", default off
+  DOCDRIFT_MAX_FIXES       default 20
+  DOCDRIFT_FIX_BRANCH      default "docdrift/fixes"
 """
 
 import glob
@@ -18,13 +21,14 @@ from pathlib import Path
 
 from anthropic import Anthropic
 
-from . import context, extractor, github_io, report, verifier
-from .models import Verdict
+from . import context, extractor, fixer, git_pr, github_io, patcher, report, verifier
+from .models import Claim, Verdict
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("docdrift")
 
 REPORT_PATH = "docdrift-report.md"
+PATCH_PATH = "docdrift-fixes.patch"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -47,6 +51,114 @@ def _find_docs(patterns: str) -> list[Path]:
     return docs
 
 
+def _run_fix_phase(
+    client: Anthropic,
+    model: str,
+    claims: list[Claim],
+    verdicts: list[Verdict],
+    docs: list[Path],
+    code_files: list[Path],
+    tree: str,
+    fix_mode: str,
+    max_fixes: int,
+    fix_branch: str,
+) -> tuple[str, str | None]:
+    """Generate, apply, self-verify, and deliver fixes. Returns (markdown, pr_url)."""
+    by_index = {v.claim_index: v for v in verdicts}
+    drifted = [
+        (i, claims[i], by_index[i])
+        for i in sorted(by_index)
+        if 0 <= i < len(claims) and by_index[i].status == "drifted"
+    ]
+    if not drifted:
+        return "", None
+    if len(drifted) > max_fixes:
+        log.info("capping fixes at %d of %d drifted claims", max_fixes, len(drifted))
+        drifted = drifted[:max_fixes]
+
+    # Read the audited docs with line-ending preservation for exact round-trips
+    doc_texts: dict[str, str] = {}
+    crlf: dict[str, bool] = {}
+    doc_paths: dict[str, Path] = {}
+    for d in docs:
+        key = patcher.norm_path(str(d))
+        doc_texts[key], crlf[key] = patcher.read_doc(d)
+        doc_paths[key] = d
+
+    # Stage 5: AI proposes patches; Stage 6: deterministic application
+    patches = fixer.generate_fixes(client, model, drifted, doc_texts)
+    if not patches:
+        return report.build_fix_section([], fix_mode,
+                                        note="No confident fixes could be generated."), None
+    results, new_docs = patcher.apply_patches(patches, doc_texts)
+
+    # Stage 7: self-verification — re-check every applied fix against the code
+    applied = [r for r in results if r.status == "applied"]
+    if applied:
+        claim_by_index = {i: c for i, c, _ in drifted}
+        rechecks = fixer.build_recheck_claims(applied, claim_by_index)
+        indexed = [(j, c, context.gather_context(c, code_files)) for j, c in enumerate(rechecks)]
+        for rv in verifier.verify_claims(client, model, indexed, tree):
+            if not (0 <= rv.claim_index < len(applied)):
+                continue
+            result = applied[rv.claim_index]
+            if rv.status == "drifted":
+                result.status = "reverted"
+                result.reason = f"self-check failed: {rv.evidence}"
+            else:
+                result.self_check = rv.status
+        # Rebuild final texts from only the surviving patches (clean re-apply)
+        surviving = [r.patch for r in results if r.status == "applied"]
+        reapplied, new_docs = patcher.apply_patches(surviving, doc_texts)
+        for r2 in reapplied:
+            if r2.status != "applied":
+                for r in results:
+                    if r.patch is r2.patch:
+                        r.status = "rejected"
+                        r.reason = f"could not re-apply after reverts: {r2.reason}"
+
+    diff = patcher.combined_diff(doc_texts, new_docs)
+    changed = {k: new_docs[k] for k in new_docs if new_docs[k] != doc_texts[k]}
+    if not changed:
+        return report.build_fix_section(results, fix_mode,
+                                        note="No fixes survived validation and self-check."), None
+
+    # Stage 8: delivery
+    note = None
+    pr_url = None
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    if fix_mode == "pr" and event in ("pull_request", "pull_request_target"):
+        note = ("Run was triggered by a pull_request event, so no fix PR was opened; "
+                "the proposed patch is attached below instead. Use a schedule/push/"
+                "workflow_dispatch trigger for automatic fix PRs.")
+        fix_mode = "dry_run"
+
+    if fix_mode == "dry_run":
+        Path(PATCH_PATH).write_text(diff, encoding="utf-8")
+        github_io.set_output("fix_patch_path", PATCH_PATH)
+    elif fix_mode == "pr":
+        rendered = {k: patcher.render_doc(v, crlf[k]) for k, v in changed.items()}
+        files = {str(doc_paths[k]).replace("\\", "/"): v for k, v in rendered.items()}
+        committed = git_pr.commit_and_push(
+            fix_branch, files, "docs: fix drifted documentation (Doc-Drift Sentinel)"
+        )
+        if committed:
+            body_fixes = report.build_fix_section(results, fix_mode, diff=diff)
+            pr_url = git_pr.open_or_update_pr(
+                fix_branch,
+                "docs: fix documentation drift (Doc-Drift Sentinel)",
+                "Automated documentation fixes. Every change was generated from "
+                "verified drift evidence and re-checked against the code before "
+                "this PR was opened. Please review and merge.\n\n" + body_fixes,
+            )
+            if pr_url:
+                github_io.set_output("fix_pr_url", pr_url)
+        else:
+            note = "Fix branch had no changes to commit."
+
+    return report.build_fix_section(results, fix_mode, pr_url=pr_url, note=note, diff=diff), pr_url
+
+
 def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         log.error("ANTHROPIC_API_KEY is not set")
@@ -58,6 +170,12 @@ def main() -> int:
     max_claims = int(os.environ.get("DOCDRIFT_MAX_CLAIMS", "60"))
     fail_on_drift = _env_bool("DOCDRIFT_FAIL_ON_DRIFT", False)
     comment_on_pr = _env_bool("DOCDRIFT_COMMENT_ON_PR", True)
+    fix_mode = os.environ.get("DOCDRIFT_FIX_MODE", "off").strip().lower()
+    max_fixes = int(os.environ.get("DOCDRIFT_MAX_FIXES", "20"))
+    fix_branch = os.environ.get("DOCDRIFT_FIX_BRANCH", "docdrift/fixes")
+    if fix_mode not in ("off", "dry_run", "pr"):
+        log.warning("unknown fix_mode %r; falling back to 'off'", fix_mode)
+        fix_mode = "off"
 
     client = Anthropic()
 
@@ -74,7 +192,7 @@ def main() -> int:
     log.info("searchable code files: %d", len(code_files))
 
     # Pass 1: extract claims
-    claims = []
+    claims: list[Claim] = []
     for doc in docs:
         text = doc.read_text(encoding="utf-8", errors="ignore")
         claims.extend(extractor.extract_claims(client, model, str(doc), text))
@@ -107,6 +225,24 @@ def main() -> int:
     verdicts.extend(verifier.verify_claims(client, model, to_verify, tree))
 
     markdown, drift_count = report.build_report(claims, verdicts)
+
+    # Stages 5-8: repair (never allowed to break detection)
+    pr_url = None
+    if fix_mode != "off" and drift_count:
+        try:
+            fix_section, pr_url = _run_fix_phase(
+                client, model, claims, verdicts, docs, code_files, tree,
+                fix_mode, max_fixes, fix_branch,
+            )
+        except Exception:
+            log.exception("fix phase failed; delivering detection-only report")
+            fix_section = (
+                "### 🔧 Repair mode\n\nThe repair phase hit an unexpected error; "
+                "no repository files were changed. See the job log for details."
+            )
+        if fix_section:
+            markdown = markdown + "\n" + fix_section
+
     Path(REPORT_PATH).write_text(markdown, encoding="utf-8")
     print("\n" + markdown + "\n")
 

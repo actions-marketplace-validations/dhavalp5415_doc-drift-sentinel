@@ -37,8 +37,23 @@ inputs:
     description: "Post the drift report as a PR comment when run on pull_request events"
     required: false
     default: "true"
+  fix_mode:
+    description: >-
+      Repair mode: "off" (detect only), "dry_run" (generate a patch file,
+      repo untouched), or "pr" (open a pull request with the fixes —
+      requires permissions contents: write and pull-requests: write)
+    required: false
+    default: "off"
+  max_fixes:
+    description: "Maximum number of drifted claims to fix per run"
+    required: false
+    default: "20"
+  fix_branch:
+    description: "Agent-owned branch used for fix pull requests"
+    required: false
+    default: "docdrift/fixes"
   github_token:
-    description: "Token used to post PR comments"
+    description: "Token used to post PR comments and open fix PRs"
     required: false
     default: ${{ github.token }}
 
@@ -49,6 +64,12 @@ outputs:
   report_path:
     description: "Path to the generated markdown report"
     value: ${{ steps.run.outputs.report_path }}
+  fix_pr_url:
+    description: "URL of the fix pull request (fix_mode: pr only)"
+    value: ${{ steps.run.outputs.fix_pr_url }}
+  fix_patch_path:
+    description: "Path to the generated patch file (fix_mode: dry_run only)"
+    value: ${{ steps.run.outputs.fix_patch_path }}
 
 runs:
   using: "composite"
@@ -72,6 +93,9 @@ runs:
         DOCDRIFT_MAX_CLAIMS: ${{ inputs.max_claims }}
         DOCDRIFT_FAIL_ON_DRIFT: ${{ inputs.fail_on_drift }}
         DOCDRIFT_COMMENT_ON_PR: ${{ inputs.comment_on_pr }}
+        DOCDRIFT_FIX_MODE: ${{ inputs.fix_mode }}
+        DOCDRIFT_MAX_FIXES: ${{ inputs.max_fixes }}
+        DOCDRIFT_FIX_BRANCH: ${{ inputs.fix_branch }}
         GITHUB_TOKEN: ${{ inputs.github_token }}
         PYTHONPATH: ${{ github.action_path }}/src
       run: python -m docdrift

@@ -43,3 +43,25 @@ class Verdict(BaseModel):
 
 class VerdictList(BaseModel):
     verdicts: List[Verdict]
+
+
+class FixPatch(BaseModel):
+    file: str
+    old_text: str
+    new_text: str
+    rationale: str
+    claim_index: int
+
+
+class FixPatchList(BaseModel):
+    patches: List[FixPatch]
+
+
+FixStatus = Literal["applied", "rejected", "reverted"]
+
+
+class FixResult(BaseModel):
+    patch: FixPatch
+    status: FixStatus
+    reason: Optional[str] = None
+    self_check: Optional[str] = None

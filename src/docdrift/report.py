@@ -1,6 +1,6 @@
-"""Render the drift report as GitHub-flavored markdown."""
+"""Render the drift report and repair section as GitHub-flavored markdown."""
 
-from .models import Claim, Verdict
+from .models import Claim, FixResult, Verdict
 
 STATUS_EMOJI = {"ok": "✅", "drifted": "❌", "unverifiable": "❓"}
 
@@ -54,3 +54,45 @@ def build_report(claims: list[Claim], verdicts: list[Verdict]) -> tuple[str, int
         lines.append("No documentation drift detected. 🎉")
 
     return "\n".join(lines), len(drifted)
+
+
+def build_fix_section(
+    results: list[FixResult],
+    mode: str,
+    pr_url: str | None = None,
+    note: str | None = None,
+    diff: str | None = None,
+) -> str:
+    """Markdown section describing what the repair phase did."""
+    applied = [r for r in results if r.status == "applied"]
+    reverted = [r for r in results if r.status == "reverted"]
+    rejected = [r for r in results if r.status == "rejected"]
+
+    lines = [
+        "### 🔧 Repair mode",
+        "",
+        f"Generated **{len(results)}** patch(es): **{len(applied)} applied**, "
+        f"**{len(reverted)} reverted after self-check**, **{len(rejected)} rejected**.",
+        "",
+    ]
+    if note:
+        lines += [f"> {note}", ""]
+
+    for r in applied:
+        check = f" *(self-check: {r.self_check})*" if r.self_check else ""
+        lines.append(f"- ✅ **`{r.patch.file}`** — {r.patch.rationale}{check}")
+    for r in reverted:
+        lines.append(f"- ↩️ **`{r.patch.file}`** — reverted: {r.reason}")
+    for r in rejected:
+        lines.append(f"- 🚫 **`{r.patch.file}`** — rejected: {r.reason}")
+    lines.append("")
+
+    if pr_url:
+        lines += [f"**Fix pull request:** {pr_url}", ""]
+    elif mode == "dry_run" and applied:
+        lines += ["Patch written to `docdrift-fixes.patch` (dry run — repo untouched).", ""]
+
+    if diff and applied:
+        lines += ["<details><summary>Proposed diff</summary>", "", "```diff",
+                  diff.rstrip(), "```", "", "</details>", ""]
+    return "\n".join(lines)
