@@ -1,9 +1,7 @@
 name: "Doc-Drift Sentinel"
 description: >-
-  AI agent that verifies your documentation against your actual code.
-  Extracts testable claims from README/docs (CLI flags, env vars, file paths,
-  API signatures, install commands) and cross-checks each one against the
-  codebase, then posts a drift report.
+  AI agent that verifies your docs against your code and repairs drift
+  via pull request. Powered by Claude.
 author: "Dhaval"
 branding:
   icon: "book-open"
